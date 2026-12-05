@@ -7,6 +7,8 @@ description:
 
 ## 1.9.88
 
+-   [PACE BMS RS232] Validate every response frame (LCHKSUM, LENID length and CHKSUM) before parsing; discard truncated, concatenated or corrupted frames instead of decoding them. Fixes one-sample garbage on the second pack (e.g. 4000+ C temperatures, 38000 mV cells, SOC jumps), Fixes #66.
+-   [PACE BMS RS232] Bound the analog/warning read retry loops (5 attempts, 1 s apart) so a failing serial link no longer spins at 100% CPU.
 -   [JKBMS] Fix signed power direction so discharge energy is accumulated separately from charged energy (thanks to @Arturo2869, Fixes #82, PR #83).
 -   [MQTT] Add optional TLS connection support (`mqtt_tls`) and optional custom CA certificate path (`mqtt_tls_ca_path`) (thanks to @alex1702, PR #88).
 -   [JKBMS] Fix balancer active status byte offset (172 instead of 200, which was UserAlarm2) and add balance action telemetry (thanks to @alex1702, Fixes #90, PR #91).

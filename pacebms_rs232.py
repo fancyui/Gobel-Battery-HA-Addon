@@ -1,4 +1,5 @@
 import struct
+import time
 import logging
 
 class PACEBMS232:
@@ -233,6 +234,48 @@ class PACEBMS232:
             self.logger.error(f"Error details: {str(e)}")
             return False
     
+    def validate_response(self, response):
+        """
+        Validate a raw PACE RS232 response frame before it is parsed.
+
+        Over a noisy RS232 link a read can return a truncated frame, two frames
+        glued together, or a frame with a corrupted byte. Such a frame can still
+        start with '~' and pass the structural checks, and then every value of
+        the second pack is decoded from the wrong offset (e.g. 4000+ C, 38000 mV).
+
+        Returns the cleaned frame (leading noise before '~' removed) when LENID
+        and CHKSUM match, otherwise None.
+        """
+        if not response:
+            return None
+        response = response.strip()
+        start = response.rfind('~')
+        if start < 0:
+            self.logger.warning(f"Discarding frame without SOI: {response[:30]}...")
+            return None
+        response = response[start:]
+        # SOI(1) VER(2) ADR(2) CID1(2) RTN(2) LENGTH(4) INFO(n) CHKSUM(4)
+        if len(response) < 18:
+            self.logger.warning(f"Discarding short frame ({len(response)} chars): {response[:30]}...")
+            return None
+        try:
+            length_field = response[9:13]
+            lenid = int(length_field[1:], 16)
+            if self.lchksum_calc(length_field[1:].encode('ascii')) != length_field[0].upper():
+                self.logger.warning(f"Discarding frame with bad LCHKSUM: {response[:30]}...")
+                return None
+            if len(response) != 13 + lenid + 4:
+                self.logger.warning(f"Discarding frame: LENID says {lenid} info chars, got {len(response) - 17}: {response[:30]}...")
+                return None
+            calc = '%04X' % ((-sum(response[1:-4].encode('ascii'))) & 0xFFFF)
+            if calc != response[-4:].upper():
+                self.logger.warning(f"Discarding frame with bad CHKSUM (calc {calc}, got {response[-4:]}): {response[:30]}...")
+                return None
+        except (ValueError, TypeError) as e:
+            self.logger.warning(f"Discarding malformed frame ({e}): {response[:30]}...")
+            return None
+        return response
+
     def hex_to_signed(self, hex_str):
         """
         Convert a 16-bit hexadecimal string to signed integer value.
@@ -1462,6 +1505,9 @@ class PACEBMS232:
             self.logger.debug(f"analog data recieved: {response}")
             if response is None:
                 return None
+            response = self.validate_response(response)
+            if response is None:
+                return None
             
             # Process and validate response
             return self.process_incoming_response(response, 'analog')
@@ -1501,6 +1547,9 @@ class PACEBMS232:
             self.logger.debug(f"warning data recieved: {response}")
             if response is None:
                 return None
+            response = self.validate_response(response)
+            if response is None:
+                return None
             
             # Process and validate response
             return self.process_incoming_response(response, 'warning')
@@ -1531,6 +1580,9 @@ class PACEBMS232:
             response = self.bms_comm.receive_data()
             self.logger.debug(f"Raw Recv: {response} (Hex: {response.encode('ascii', errors='ignore').hex().upper() if response is not None else ''})")
             self.logger.debug(f"capacity data recieved: {response}")
+            if response is None:
+                return None
+            response = self.validate_response(response)
             if response is None:
                 return None
             
@@ -1568,6 +1620,9 @@ class PACEBMS232:
             self.logger.debug(f"product info data recieved: {response}")
             if response is None:
                 return None
+            response = self.validate_response(response)
+            if response is None:
+                return None
             
             # Parse analog data from response
             self.logger.debug(f"Trying to parse product info data")
@@ -1602,6 +1657,9 @@ class PACEBMS232:
             response = self.bms_comm.receive_data()
             self.logger.debug(f"Raw Recv: {response} (Hex: {response.encode('ascii', errors='ignore').hex().upper() if response is not None else ''})")
             self.logger.debug(f"pack num data recieved: {response}")
+            if response is None:
+                return None
+            response = self.validate_response(response)
             if response is None:
                 return None
             
@@ -1835,10 +1893,15 @@ class PACEBMS232:
         }
 
 
-        while True:
+        analog_data = None
+        for attempt in range(5):
             analog_data = self.get_analog_data(pack_number)
             if analog_data is not None:
                 break  # got a valid value, break the loop
+            time.sleep(1)  # avoid a 100% CPU busy-loop while the link is failing
+        if analog_data is None:
+            self.logger.error("No valid data from BMS after 5 attempts, skipping this cycle")
+            return None
 
         total_packs_num = len(analog_data)
 
@@ -1940,10 +2003,15 @@ class PACEBMS232:
 
     def publish_warning_data_mqtt(self, pack_number=None):
 
-        while True:
+        warn_data = None
+        for attempt in range(5):
             warn_data = self.get_warning_data(pack_number)
             if warn_data is not None:
                 break  # got a valid value, break the loop
+            time.sleep(1)  # avoid a 100% CPU busy-loop while the link is failing
+        if warn_data is None:
+            self.logger.error("No valid data from BMS after 5 attempts, skipping this cycle")
+            return None
 
         total_packs_num = len(warn_data)
 
